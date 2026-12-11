@@ -108,6 +108,14 @@ public class MainActivity extends Activity {
         finder.setOnClickListener(v -> startFinder(0));
         root.addView(finder, lp(-1, dp(48), 8));
 
+        TextView tips = text("เคล็ดลับถ้าแอร์ไม่ตอบสนอง:\n"
+                + "• ยืนห่างแฟนคอยล์ไม่เกิน 2–3 ม. เล็งหัวโทรศัพท์ตรงช่องรับสัญญาณ (มักมีไฟ LED อยู่ใกล้ๆ)\n"
+                + "• ทดสอบว่ามือถือยิง IR จริง: เปิดกล้องหน้าของมือถืออีกเครื่อง ส่องหัวมือถือแล้วกดปุ่ม ต้องเห็นแสงม่วงกระพริบ\n"
+                + "• ถ้าแอร์ใช้ \"รีโมทมีสาย/ตัวตั้งอุณหภูมิติดผนัง\" และตัวเครื่องไม่มีช่องรับ IR แอปนี้สั่งไม่ได้", 12, SUB, false);
+        tips.setPadding(dp(12), dp(8), dp(12), dp(8));
+        tips.setBackground(round(CARD, 10));
+        root.addView(tips, lp(-1, -2, 8));
+
         // display card
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);

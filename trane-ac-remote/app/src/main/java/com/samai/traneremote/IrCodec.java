@@ -12,10 +12,16 @@ public final class IrCodec {
     public static final int MODE_COOL = 0, MODE_DRY = 1, MODE_FAN = 2, MODE_AUTO = 3;
     public static final int FAN_AUTO = 0, FAN_LOW = 1, FAN_MED = 2, FAN_HIGH = 3;
 
-    public static final int PROTO_COOLIX = 0, PROTO_GREE = 1;
+    public static final int PROTO_COOLIX = 0, PROTO_GREE = 1, PROTO_TOSHIBA = 2, PROTO_MITSUBISHI = 3,
+            PROTO_LG = 4, PROTO_DAIKIN = 5, PROTO_GREE_ALT = 6;
     public static final String[] PROTOCOL_NAMES = {
             "แบบที่ 1 — Coolix (Midea/OEM)",
-            "แบบที่ 2 — Gree (YAW1F)"
+            "แบบที่ 2 — Gree (YAW1F)",
+            "แบบที่ 3 — Toshiba/Carrier",
+            "แบบที่ 4 — Mitsubishi Electric",
+            "แบบที่ 5 — LG",
+            "แบบที่ 6 — Daikin",
+            "แบบที่ 7 — Gree (YB1FA/YACIFB)"
     };
 
     /** A pattern ready for ConsumerIrManager.transmit(). */
@@ -30,7 +36,12 @@ public final class IrCodec {
     // ------------------------------------------------------------------ state
     public static Signal build(int protocol, boolean power, int temp, int mode, int fan, boolean swing) {
         switch (protocol) {
-            case PROTO_GREE: return gree(power, temp, mode, fan, swing);
+            case PROTO_GREE: return gree(power, temp, mode, fan, swing, false);
+            case PROTO_GREE_ALT: return gree(power, temp, mode, fan, swing, true);
+            case PROTO_TOSHIBA: return toshiba(power, temp, mode, fan);
+            case PROTO_MITSUBISHI: return mitsubishi(power, temp, mode, fan, swing);
+            case PROTO_LG: return lg(power, temp, mode, fan);
+            case PROTO_DAIKIN: return daikin(power, temp, mode, fan, swing);
             default: return power ? coolix(coolixState(temp, mode, fan)) : coolix(0xB27BE0);
         }
     }
@@ -93,7 +104,7 @@ public final class IrCodec {
     }
 
     // ------------------------------------------------------------------ Gree
-    static byte[] greeState(boolean power, int temp, int mode, int fan, boolean swing) {
+    static byte[] greeState(boolean power, int temp, int mode, int fan, boolean swing, boolean alt) {
         int m;
         switch (mode) {
             case MODE_DRY: m = 2; break;
@@ -109,8 +120,9 @@ public final class IrCodec {
         s[2] = 0x20;                 // light on
         s[3] = 0x50;
         s[4] = swing ? 0x01 : 0x00;  // vertical swing: auto
-        s[5] = 0x20;
+        s[5] = alt ? 0x00 : 0x20;
         s[6] = 0x00;
+        if (alt) s[2] |= 0x40;       // YB1FA-style model bit
         s[7] = 0x00;
         int sum = 10;
         for (int i = 0; i < 4; i++) sum += s[i] & 0x0F;
@@ -121,8 +133,8 @@ public final class IrCodec {
         return out;
     }
 
-    static Signal gree(boolean power, int temp, int mode, int fan, boolean swing) {
-        byte[] s = greeState(power, temp, mode, fan, swing);
+    static Signal gree(boolean power, int temp, int mode, int fan, boolean swing, boolean alt) {
+        byte[] s = greeState(power, temp, mode, fan, swing, alt);
         final int hdrMark = 9000, hdrSpace = 4500, bitMark = 620, one = 1600, zero = 540, msgSpace = 19980;
         List<Integer> p = new ArrayList<>();
         p.add(hdrMark); p.add(hdrSpace);
@@ -137,6 +149,110 @@ public final class IrCodec {
 
     private static void lsbByte(List<Integer> p, int v, int mark, int one, int zero) {
         for (int bit = 0; bit < 8; bit++) { p.add(mark); p.add(((v >> bit) & 1) == 1 ? one : zero); }
+    }
+
+
+    // --------------------------------------------------------------- Toshiba
+    static Signal toshiba(boolean power, int temp, int mode, int fan) {
+        int t = Math.max(17, Math.min(30, temp));
+        int m;
+        switch (mode) { case MODE_DRY: m = 2; break; case MODE_FAN: m = 4; break; case MODE_AUTO: m = 0; break; default: m = 1; }
+        if (!power) m = 7;
+        int f;
+        switch (fan) { case FAN_LOW: f = 2; break; case FAN_MED: f = 4; break; case FAN_HIGH: f = 6; break; default: f = 0; }
+        int[] s = {0xF2, 0x0D, 0x03, 0xFC, 0x01, (t - 17) << 4, (f << 5) | m, 0x00, 0};
+        int x = 0;
+        for (int i = 0; i < 8; i++) x ^= s[i];
+        s[8] = x;
+        List<Integer> p = new ArrayList<>();
+        for (int rep = 0; rep < 2; rep++) {
+            p.add(4400); p.add(4300);
+            for (int v : s) msbByte(p, v, 543, 1623, 472);
+            p.add(543);
+            if (rep == 0) p.add(7048);
+        }
+        return new Signal(38000, toArray(p));
+    }
+
+    // ----------------------------------------------------------- Mitsubishi
+    static Signal mitsubishi(boolean power, int temp, int mode, int fan, boolean swing) {
+        int t = Math.max(16, Math.min(31, temp));
+        int m, m2;
+        switch (mode) {
+            case MODE_DRY: m = 0x10; m2 = 0x32; break;
+            case MODE_FAN: m = 0x38; m2 = 0x30; break;
+            case MODE_AUTO: m = 0x20; m2 = 0x30; break;
+            default: m = 0x18; m2 = 0x36;
+        }
+        int f;
+        switch (fan) { case FAN_LOW: f = 1; break; case FAN_MED: f = 2; break; case FAN_HIGH: f = 3; break; default: f = 0x80; }
+        int vane = swing ? (7 << 3) : 0x40;   // swing or auto vane
+        int[] s = {0x23, 0xCB, 0x26, 0x01, 0x00, power ? 0x20 : 0x00, m, t - 16, m2, f | vane,
+                0, 0, 0, 0, 0, 0, 0, 0};
+        int sum = 0;
+        for (int i = 0; i < 17; i++) sum += s[i];
+        s[17] = sum & 0xFF;
+        List<Integer> p = new ArrayList<>();
+        for (int rep = 0; rep < 2; rep++) {
+            p.add(3400); p.add(1750);
+            for (int v : s) lsbByte(p, v, 450, 1300, 420);
+            p.add(450);
+            if (rep == 0) p.add(17100);
+        }
+        return new Signal(38000, toArray(p));
+    }
+
+    // -------------------------------------------------------------------- LG
+    static Signal lg(boolean power, int temp, int mode, int fan) {
+        int code;
+        if (!power) {
+            code = 0x88C0051;
+        } else {
+            int t = Math.max(16, Math.min(30, temp));
+            int m;
+            switch (mode) { case MODE_DRY: m = 1; break; case MODE_FAN: m = 2; break; case MODE_AUTO: m = 3; break; default: m = 0; }
+            int f;
+            switch (fan) { case FAN_LOW: f = 0; break; case FAN_MED: f = 2; break; case FAN_HIGH: f = 4; break; default: f = 5; }
+            int n1 = 0, n2 = 0x8 | m, n3 = t - 15, n4 = f;
+            int sum = (n1 + n2 + n3 + n4) & 0xF;
+            code = (0x88 << 20) | (n1 << 16) | (n2 << 12) | (n3 << 8) | (n4 << 4) | sum;
+        }
+        List<Integer> p = new ArrayList<>();
+        p.add(8500); p.add(4250);
+        for (int bit = 27; bit >= 0; bit--) { p.add(550); p.add(((code >> bit) & 1) == 1 ? 1600 : 550); }
+        p.add(550);
+        return new Signal(38000, toArray(p));
+    }
+
+    // ---------------------------------------------------------------- Daikin
+    static Signal daikin(boolean power, int temp, int mode, int fan, boolean swing) {
+        int t = Math.max(18, Math.min(30, temp));
+        int m;
+        switch (mode) { case MODE_DRY: m = 2; break; case MODE_FAN: m = 6; break; case MODE_AUTO: m = 0; break; default: m = 3; }
+        int f;
+        switch (fan) { case FAN_LOW: f = 3; break; case FAN_MED: f = 5; break; case FAN_HIGH: f = 7; break; default: f = 0xA; }
+        int[] a = {0x11, 0xDA, 0x27, 0x00, 0xC5, 0x00, 0x00, 0};
+        int[] b = {0x11, 0xDA, 0x27, 0x00, 0x00, (m << 4) | 0x08 | (power ? 1 : 0),
+                mode == MODE_FAN ? 0x32 : t * 2, 0x00, (f << 4) | (swing ? 0x0F : 0x00), 0x00,
+                0x00, 0x06, 0x60, 0x00, 0x00, 0xC1, 0x80, 0x00, 0};
+        a[7] = sumOf(a, 7);
+        b[18] = sumOf(b, 18);
+        List<Integer> p = new ArrayList<>();
+        for (int i = 0; i < 5; i++) { p.add(428); p.add(428); }   // leader
+        p.set(p.size() - 1, 25000);
+        p.add(3650); p.add(1623);
+        for (int v : a) lsbByte(p, v, 428, 1280, 428);
+        p.add(428); p.add(35000);
+        p.add(3650); p.add(1623);
+        for (int v : b) lsbByte(p, v, 428, 1280, 428);
+        p.add(428);
+        return new Signal(38000, toArray(p));
+    }
+
+    private static int sumOf(int[] a, int n) { int s = 0; for (int i = 0; i < n; i++) s += a[i]; return s & 0xFF; }
+
+    private static void msbByte(List<Integer> p, int v, int mark, int one, int zero) {
+        for (int bit = 7; bit >= 0; bit--) { p.add(mark); p.add(((v >> bit) & 1) == 1 ? one : zero); }
     }
 
     // ------------------------------------------------------- custom / learned
